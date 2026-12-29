@@ -1,4 +1,4 @@
-import csv,json,difflib,unicodedata,urllib.request,re,collections,sys,os,subprocess,tempfile,datetime
+import csv,json,functools,difflib,unicodedata,urllib.request,re,collections,sys,os,subprocess,tempfile,datetime
 # Uso: python3 update.py CARPETA_SALIDA  -> escribe CARPETA_SALIDA/data.js con resultados y calendario al dia
 OUT=sys.argv[1];D=tempfile.mkdtemp()
 for repo,folder in [('datasets/football-datasets','fd'),('openfootball/football.json','of')]:
@@ -46,9 +46,13 @@ for file,l,seasons in [('en.2','C',['2025-26','2026-27']),('en.3','L',['2025-26'
 def norm(n):
     n=unicodedata.normalize('NFKD',clean(n)).encode('ascii','ignore').decode().lower()
     return re.sub(r'[^a-z ]','',n).strip()
+@functools.lru_cache(maxsize=None)
 def sim(a,b):
     a,b=norm(a),norm(b)
-    return 1.0 if a and b and (a in b or b in a) else difflib.SequenceMatcher(None,a,b).ratio()
+    # nombre identico gana siempre; 'Barcelona' dentro de 'Espanyol de Barcelona' puntua menos
+    r=difflib.SequenceMatcher(None,a,b).ratio()
+    if a==b: return 1.0
+    return 0.85+0.1*r if a and b and (a in b or b in a) else r
 def day(x): return datetime.date.fromisoformat(x)
 def football_data(token):
     season=datetime.date.today().year-(datetime.date.today().month<7)
@@ -66,12 +70,13 @@ def football_data(token):
             if ft.get('home') is None: continue
             def score(x):
                 return min(max(sim(m[side]['name'],x[t]),sim(m[side].get('shortName') or '',x[t])) for side,t in (('homeTeam','team1'),('awayTeam','team2')))
-            near=[x for x in sched if abs((day(x['date'])-day(d)).days)<=3]
-            best=max(near,key=score,default=None)
-            if best is None or score(best)<0.6:
+            # el cruce local-visita es unico en la temporada: sirve aunque el partido se haya adelantado o aplazado
+            gap=lambda x:abs((day(x['date'])-day(d)).days)
+            best=max(sched,key=lambda x:(score(x),-gap(x)),default=None)
+            if best is None or score(best)<(0.6 if gap(best)<=3 else 0.85):
                 print('aviso: partido sin emparejar',code,m['homeTeam']['name'],'-',m['awayTeam']['name']);continue
             h,a=name(best['team1'],l),name(best['team2'],l)
-            if any(r[2]==h and r[3]==a and abs((day(r[0])-day(d)).days)<=3 for r in rows): continue
+            if any(r[2]==h and r[3]==a and r[0]>=f'{season}-07-01' for r in rows): continue
             rows.append([d,l,h,a,ft['home'],ft['away'],ht.get('home'),ht.get('away'),None,None,None,None]);added+=1
     print('resultados nuevos de football-data.org:',added)
 if os.environ.get('FD_TOKEN'): football_data(os.environ['FD_TOKEN'])
